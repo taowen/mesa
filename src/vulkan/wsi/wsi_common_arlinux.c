@@ -18,6 +18,13 @@ is_wayland(VkIcdSurfaceBase *surface)
    return surface->platform == VK_ICD_WSI_PLATFORM_WAYLAND;
 }
 
+static VkCompositeAlphaFlagsKHR
+supported_composite_alpha(VkIcdSurfaceBase *surface)
+{
+   return VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR |
+      (is_wayland(surface) ? VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR : 0);
+}
+
 static xcb_connection_t *
 x_connection(VkIcdSurfaceBase *surface)
 {
@@ -89,7 +96,7 @@ get_capabilities(VkIcdSurfaceBase *surface, struct wsi_device *wsi,
       .maxImageArrayLayers = 1,
       .supportedTransforms = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR,
       .currentTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR,
-      .supportedCompositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
+      .supportedCompositeAlpha = supported_composite_alpha(surface),
       .supportedUsageFlags = supported.usage,
    };
    vk_foreach_struct(sType, ext, caps->pNext) {
@@ -386,7 +393,9 @@ create_swapchain_for_layout(VkIcdSurfaceBase *surface, VkDevice device, struct w
        info->imageExtent.width > wsi->maxImageDimension2D ||
        info->imageExtent.height > wsi->maxImageDimension2D ||
        info->presentMode != VK_PRESENT_MODE_FIFO_KHR ||
-       info->compositeAlpha != VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR ||
+       (info->compositeAlpha != VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR &&
+        (info->compositeAlpha != VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR ||
+         !(supported_composite_alpha(surface) & info->compositeAlpha))) ||
        info->imageColorSpace != VK_COLOR_SPACE_SRGB_NONLINEAR_KHR ||
        (info->flags & VK_SWAPCHAIN_CREATE_PROTECTED_BIT_KHR))
       return VK_ERROR_INITIALIZATION_FAILED;
@@ -447,11 +456,12 @@ create_swapchain_for_layout(VkIcdSurfaceBase *surface, VkDevice device, struct w
       if (!chain->surface) { result = VK_ERROR_OUT_OF_HOST_MEMORY; goto fail; }
       wl_proxy_set_queue((struct wl_proxy *)chain->surface, chain->queue);
       if (!chain->compositor) { result = VK_ERROR_SURFACE_LOST_KHR; goto fail; }
-      chain->opaque_region = wl_compositor_create_region(chain->compositor);
-      if (!chain->opaque_region) { result = VK_ERROR_OUT_OF_HOST_MEMORY; goto fail; }
-      /* Region coordinates are logical surface coordinates, independent of
-       * buffer scale or transform. The entire presented surface is opaque. */
-      wl_region_add(chain->opaque_region, 0, 0, INT32_MAX, INT32_MAX);
+      if (info->compositeAlpha == VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) {
+         chain->opaque_region = wl_compositor_create_region(chain->compositor);
+         if (!chain->opaque_region) { result = VK_ERROR_OUT_OF_HOST_MEMORY; goto fail; }
+         /* The entire presented surface is opaque in logical coordinates. */
+         wl_region_add(chain->opaque_region, 0, 0, INT32_MAX, INT32_MAX);
+      }
    } else {
       chain->connection = x_connection(surface);
       chain->window = x_window(surface);
